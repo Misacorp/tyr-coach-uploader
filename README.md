@@ -48,6 +48,12 @@ cargo test --lib --tests
 
 On Windows with [WiX 3.14](https://github.com/wixtoolset/wix3/releases), `installer\build.ps1` makes the `.msi`. On GitHub, every change is installed, used and removed again on a clean Windows machine by [`installer/try.ps1`](installer/try.ps1).
 
-To prepare a release, raise the version in `Cargo.toml` and push a tag such as `v0.1.0`. GitHub builds a draft, which a person publishes.
+To publish a test release, raise the version in `Cargo.toml` and push a tag such as `v0.1.0`.
+
+Every change is searched for private things: recordings, account numbers, home folders, email addresses and secrets, in all commits and in the finished program. [`scripts/leaks.py`](scripts/leaks.py) also runs before each push after:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 [MIT License](LICENSE)

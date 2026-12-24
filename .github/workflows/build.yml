@@ -11,6 +11,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Before anything is built or released.
+  leaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 scripts/leaks.py
+      - name: Look for known kinds of secrets in every commit
+        run: |
+          curl -sSfLo gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum --check
+          tar -xzf gitleaks.tar.gz -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner .
+
   check:
     runs-on: windows-2025
     timeout-minutes: 15
@@ -30,6 +47,8 @@ jobs:
         with:
           persist-credentials: false
       - run: installer\build.ps1
+      - name: Look for private things in what players get
+        run: python scripts\leaks.py target\release\tyr-coach-uploader.exe (Get-Item target\*.msi).FullName
       - run: installer\try.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -43,10 +62,11 @@ jobs:
           path: target/*.msi*
           if-no-files-found: error
 
-  # A tag such as v0.1.0 prepares a release. A person looks at it and publishes it.
-  draft:
+  # A tag such as v0.1.0 publishes a test release. A person can later turn it
+  # into a normal release on GitHub.
+  release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, installer]
+    needs: [leaks, check, installer]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -62,7 +82,12 @@ jobs:
           subject-path: "*.msi"
       - run: |
           test -f "Tyr-Coach-Uploader-${TAG#v}.msi"
-          gh release create "$TAG" --draft --verify-tag --title "Tyr Coach Uploader ${TAG#v}" --generate-notes ./*.msi ./*.sha256
+          cat > notes.md <<END
+          Test release. Sends your Tyr replays to a Tyr Coach server after each match.
+
+          **It is not signed yet, so Windows warns or refuses.** On the blue screen, choose **More info**, then **Run anyway**. How to check the file and what the program sends is in the [README](https://github.com/$GH_REPO#readme).
+          END
+          gh release create "$TAG" --prerelease --verify-tag --title "Tyr Coach Uploader ${TAG#v}" --notes-file notes.md ./*.msi ./*.sha256
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
