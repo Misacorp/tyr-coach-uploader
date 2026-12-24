@@ -91,7 +91,7 @@ try {
   Msi "/x `"$msi`" /qn"
   Until "the program stops" { -not (Get-Process "Tyr Coach Uploader" -ErrorAction SilentlyContinue) }
   Until "its folder is gone" { -not (Test-Path $home_) }
-  Until "it no longer starts with Windows" { -not (Get-ItemProperty $run)."Tyr Coach Uploader" }
+  Until "it no longer starts with Windows" { -not (Get-ItemProperty $run -ErrorAction SilentlyContinue)."Tyr Coach Uploader" }
 } finally {
   Stop-Process $receiver -ErrorAction SilentlyContinue
 }
