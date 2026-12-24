@@ -121,9 +121,9 @@ pub fn main() {
         None,
     );
     let state = MenuItem::new("Starting", false, None);
-    let connect_item = MenuItem::new("Connect with copied invite", true, None);
-    let disconnect_item = MenuItem::new("Disconnect", false, None);
-    let quit_item = MenuItem::new("Quit", true, None);
+    let connect_item = MenuItem::new("&Connect with copied invite", true, None);
+    let disconnect_item = MenuItem::new("&Disconnect", false, None);
+    let quit_item = MenuItem::new("&Quit", true, None);
     let menu = Menu::with_items(&[
         &title,
         &state,

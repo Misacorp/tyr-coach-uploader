@@ -17,6 +17,7 @@ Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class Win {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr after, string c, string t);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);
 }
 "@
@@ -41,20 +42,22 @@ function Msi($words) {
   $done = Start-Process msiexec -ArgumentList $words -Wait -PassThru
   if ($done.ExitCode) { throw "msiexec ended with $($done.ExitCode)" }
 }
-function Dialog { [Win]::FindWindowW("#32770", "Tyr Coach Uploader") }
-function Answer($command) {
-  # WM_COMMAND, as when the button is pressed.
-  [Win]::PostMessageW((Dialog), 0x0111, [IntPtr]$command, [IntPtr]::Zero) | Out-Null
+$any = [NullString]::Value
+function Window($class, $title = $any) { [Win]::FindWindowW($class, $title) }
+function Dialog { Window "#32770" "Tyr Coach Uploader" }
+function Press($label) {
+  $button = [Win]::FindWindowExW((Dialog), [IntPtr]::Zero, "Button", $label)
+  if ($button -eq [IntPtr]::Zero) { throw "No button $label" }
+  # BM_CLICK
+  [Win]::PostMessageW($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 }
-function Menu($downs) {
+function Menu($name, $letter) {
   # What Windows sends to the icon after a right click.
-  $icon = [Win]::FindWindowW("tray_icon_app", $null)
-  [Win]::PostMessageW($icon, 6002, [IntPtr]::Zero, [IntPtr]0x0204) | Out-Null
-  Until "the menu opens" { [Win]::FindWindowW("#32768", $null) -ne [IntPtr]::Zero }
-  Shot "menu-$downs"
-  $menu = [Win]::FindWindowW("#32768", $null)
-  foreach ($i in 1..$downs) { [Win]::PostMessageW($menu, 0x0100, [IntPtr]0x28, [IntPtr]::Zero) | Out-Null }
-  [Win]::PostMessageW($menu, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero) | Out-Null
+  [Win]::PostMessageW((Window "tray_icon_app"), 6002, [IntPtr]::Zero, [IntPtr]0x0204) | Out-Null
+  Until "the menu opens" { (Window "#32768") -ne [IntPtr]::Zero }
+  Start-Sleep 1; Shot $name
+  # WM_CHAR
+  [Win]::PostMessageW((Window "#32768"), 0x0102, [IntPtr][int][char]$letter, [IntPtr]::Zero) | Out-Null
 }
 
 cargo build --example receiver --locked
@@ -67,7 +70,7 @@ try {
 
   Start-Process $program
   Until "it says what to do first" { (Dialog) -ne [IntPtr]::Zero }
-  Start-Sleep 1; Shot "welcome"; Answer 1
+  Start-Sleep 1; Shot "welcome"; Press "OK"
   Until "the welcome closes" { (Dialog) -eq [IntPtr]::Zero }
 
   $replays = "$env:LOCALAPPDATA\Tyr\Saved\Demos"
@@ -76,12 +79,14 @@ try {
   [IO.File]::WriteAllBytes("$replays\TyrReplay1.replay", $bytes)
 
   Set-Clipboard "http://127.0.0.1:8787/#test-key-1"
-  Menu 1
+  Menu "menu" "c"
   Until "it asks before it sends anything" { (Dialog) -ne [IntPtr]::Zero }
   if (Get-Content $log) { throw "Sent something without asking" }
-  Start-Sleep 1; Shot "question"; Answer 6
+  Start-Sleep 1; Shot "question"; Press "&Yes"
   Until "the replay arrives" { (Get-Content $log) -contains "PUT 201" }
   Until "the invite is saved" { Test-Path $saved }
+  Start-Sleep 1; Menu "connected" "d"
+  Until "disconnecting deletes the invite" { -not (Test-Path $saved) }
 
   Msi "/x `"$msi`" /qn"
   Until "the program stops" { -not (Get-Process "Tyr Coach Uploader" -ErrorAction SilentlyContinue) }
