@@ -17,14 +17,16 @@ KINDS |= {".svg", ".toml", ".wxs", ".yml"}
 NAMES = {".gitattributes", ".gitignore", "LICENSE", ".githooks/pre-push"}
 LARGEST = 200_000
 
-# Made-up names, and the user of GitHub's build machines.
+# Fine: made-up names, the user of GitHub's build machines, and one public
+# certificate authority whose address is in the list every TLS library carries.
+# A recording starts with its mark and a version. The mark alone is our own code.
 RULES = {
     "home folder": rb"(?i)(?:/Users/|/home/|\\Users\\)(?!you\b|runner|runneradmin\b)[a-z0-9_]",
     "email address": rb"(?i)[a-z0-9._+-]+@(?!users\.noreply\.github\.com|anthropic\.com"
-    rb"|(?:[a-z0-9-]+\.)?example\b)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|fi|health|me|co)\b",
+    rb"|izenpe\.com|(?:[a-z0-9-]+\.)?example\b)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|fi|health|me|co)\b",
     "account number of a player": rb"(?<!\d)7656119\d{10}(?!\d)",
-    "recording": re.escape(bytes([0x7F, 0xE2, 0xA2, 0x1C])),
-    "private key": rb"-----BEGIN [A-Z ]*PRIVATE KEY",
+    "recording": re.escape(bytes([0x7F, 0xE2, 0xA2, 0x1C])) + rb"[\x01-\x40]\0\0\0",
+    "private key": rb"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\\rn]*[A-Za-z0-9+/]{20}",
     "access token": rb"\b(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_\w{30}|AKIA[A-Z0-9]{16})",
 }
 
@@ -71,8 +73,8 @@ def try_rules():
         "home folder": "C:\\" + "Users\\" + "someone",
         "email address": "someone" + at + "mail.com",
         "account number of a player": "7656119" + "0" * 10,
-        "recording": bytes([0x7F, 0xE2, 0xA2, 0x1C]).decode("latin1"),
-        "private key": "-----BEGIN " + "PRIVATE KEY",
+        "recording": bytes([0x7F, 0xE2, 0xA2, 0x1C, 7, 0, 0, 0]).decode("latin1"),
+        "private key": "-----BEGIN " + "PRIVATE KEY-----\n" + "A" * 40,
         "access token": "ghp" + "_" + "a" * 36,
     }
     assert samples.keys() == RULES.keys()
