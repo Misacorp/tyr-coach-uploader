@@ -108,13 +108,77 @@ fn sends_each_match_once_and_the_oldest_first() {
         look(&mut uploader).unwrap(),
         [Event::Uploaded("TyrReplay1.replay".into())]
     );
-    assert_eq!(home.requests(), asked(&[("HEAD", 404), ("PUT", 201)]));
+    assert_eq!(
+        home.requests(),
+        asked(&[("POST", 405), ("HEAD", 404), ("PUT", 201)])
+    );
 
     // After a restart it asks, but sends nothing again.
     let mut again = home.uploader(KEY);
     look(&mut again).unwrap();
     look(&mut again).unwrap();
-    assert_eq!(home.requests(), asked(&[("HEAD", 200), ("HEAD", 200)]));
+    assert_eq!(
+        home.requests(),
+        asked(&[("POST", 405), ("HEAD", 200), ("POST", 405), ("HEAD", 200)])
+    );
+}
+
+#[test]
+fn a_file_goes_to_storage_without_the_key() {
+    let (home, other) = (Home::new(), Home::new());
+    home.seen.lock().unwrap().storage = Some(other.server.clone());
+    let one = replay(b"one", 0);
+    home.put("a.replay", &one, 20);
+    let mut uploader = home.uploader(KEY);
+    look(&mut uploader).unwrap();
+    assert_eq!(
+        look(&mut uploader).unwrap(),
+        [Event::Uploaded("a.replay".into())]
+    );
+    assert_eq!(home.requests(), asked(&[("POST", 200)]));
+    // Storage answers 403 to any key, also to one the server asks for.
+    assert_eq!(other.requests(), asked(&[("PUT", 200)]));
+    assert_eq!(other.seen.lock().unwrap().saved.values().next(), Some(&one));
+
+    // Storage has it, and the server does not know that yet.
+    let mut again = home.uploader(KEY);
+    look(&mut again).unwrap();
+    assert_eq!(look(&mut again).unwrap(), [Event::Known("a.replay".into())]);
+    assert_eq!(home.requests(), asked(&[("POST", 200)]));
+    // The server knows it.
+    let saved = other.seen.lock().unwrap().saved.clone();
+    home.seen.lock().unwrap().saved = saved;
+    let mut third = home.uploader(KEY);
+    look(&mut third).unwrap();
+    assert_eq!(look(&mut third).unwrap(), [Event::Known("a.replay".into())]);
+    assert_eq!(home.requests(), asked(&[("POST", 204)]));
+}
+
+#[test]
+fn trouble_in_storage_is_tried_again() {
+    let (home, other) = (Home::new(), Home::new());
+    home.put("a.replay", &replay(b"one", 0), 20);
+    let mut uploader = home.uploader(KEY);
+    look(&mut uploader).unwrap();
+    // Places where no file may go.
+    for bad in [
+        "http://storage.example",
+        "https://me@storage.example",
+        "ftp://127.0.0.1",
+        "",
+        "\"",
+    ] {
+        home.seen.lock().unwrap().storage = Some(bad.into());
+        assert!(matches!(look(&mut uploader), Err(Trouble::Unavailable)));
+    }
+    home.seen.lock().unwrap().storage = Some(other.server.clone());
+    // An address that is too old gives 403. The key is still fine.
+    for status in [302, 400, 403, 500, 503] {
+        other.seen.lock().unwrap().always = Some((status, home.server.clone()));
+        assert!(matches!(look(&mut uploader), Err(Trouble::Unavailable)));
+    }
+    other.seen.lock().unwrap().always = None;
+    assert_eq!(look(&mut uploader).unwrap().len(), 1);
 }
 
 #[test]

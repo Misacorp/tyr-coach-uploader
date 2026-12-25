@@ -46,22 +46,31 @@ impl fmt::Debug for Invite {
     }
 }
 
-/// A safe address, or nothing. Plain HTTP only inside the own network.
+/// The server of an invite, or nothing when it is not safe.
 fn server_address(text: &str) -> Option<String> {
     let uri: Uri = text.parse().ok()?;
-    let authority = uri.authority()?;
-    let host = uri.host().filter(|host| !host.is_empty())?;
-    if authority.as_str().contains('@') || uri.path() != "/" || uri.query().is_some() {
+    if !safe(&uri) || uri.path() != "/" || uri.query().is_some() {
         return None;
+    }
+    Some(format!("{}://{}", uri.scheme_str()?, uri.authority()?))
+}
+
+/// Whether files may go there. Plain HTTP only inside the own network.
+pub(crate) fn safe(uri: &Uri) -> bool {
+    let (Some(authority), Some(host)) = (uri.authority(), uri.host()) else {
+        return false;
+    };
+    if host.is_empty() || authority.as_str().contains('@') {
+        return false;
     }
     let own = host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<Ipv4Addr>()
             .is_ok_and(|ip| ip.is_private() || ip.is_loopback());
-    match uri.scheme_str()? {
-        "https" => Some(format!("https://{authority}")),
-        "http" if own => Some(format!("http://{authority}")),
-        _ => None,
+    match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => own,
+        _ => false,
     }
 }
 

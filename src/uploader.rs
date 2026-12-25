@@ -1,5 +1,6 @@
-use crate::invite::Invite;
+use crate::invite::{Invite, safe};
 use crate::replay::{self, State};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 use ureq::Agent;
+use ureq::http::Uri;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 #[derive(Debug)]
@@ -26,6 +28,22 @@ pub enum Event {
     Known(String),
     NotAccepted(String, u16),
     NotAReplay(String),
+}
+
+/// Where the server wants one file, and what storage has to be told with it.
+#[derive(Deserialize)]
+struct Place {
+    url: String,
+    #[serde(default)]
+    headers: HashMap<String, String>,
+}
+
+enum Answer {
+    Known,
+    /// The server keeps files itself.
+    Here,
+    Elsewhere(Place),
+    Refused(u16),
 }
 
 /// How a file looks from outside: its size and when it last changed.
@@ -137,10 +155,15 @@ impl Uploader {
         if self.there.contains(&hash) {
             return Ok(true);
         }
-        let mut status = self.request(&hash, None)?;
-        if status == 404 {
-            status = self.request(&hash, Some(&bytes))?;
-        }
+        let status = match self.ask(&hash, bytes.len())? {
+            Answer::Known => 200,
+            Answer::Refused(status) => status,
+            Answer::Elsewhere(place) => self.store(&place, &bytes)?,
+            Answer::Here => match self.request(&hash, None)? {
+                404 => self.request(&hash, Some(&bytes))?,
+                status => status,
+            },
+        };
         match status {
             201 => say(Event::Uploaded(label)),
             200 => say(Event::Known(label)),
@@ -151,6 +174,64 @@ impl Uploader {
         }
         self.there.insert(hash);
         Ok(true)
+    }
+
+    /// Asks whether the server wants this content, and where.
+    fn ask(&self, hash: &str, size: usize) -> Result<Answer, Trouble> {
+        let mut answer = self
+            .agent
+            .post(format!(
+                "{}/replays/{hash}?size={size}",
+                self.invite.server()
+            ))
+            .header("authorization", format!("Bearer {}", self.invite.key()))
+            .config()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build()
+            .send_empty()
+            .map_err(|_| Trouble::Unavailable)?;
+        match checked(answer.status().as_u16())? {
+            200 => answer
+                .body_mut()
+                .with_config()
+                .limit(20_000)
+                .read_to_vec()
+                .ok()
+                .and_then(|text| serde_json::from_slice(&text).ok())
+                .map(Answer::Elsewhere)
+                .ok_or(Trouble::Unavailable),
+            204 => Ok(Answer::Known),
+            // Such as the receiver on the computer of the owner.
+            404 | 405 => Ok(Answer::Here),
+            status => Ok(Answer::Refused(status)),
+        }
+    }
+
+    /// Sends the file to storage, which never gets the key.
+    fn store(&self, place: &Place, bytes: &[u8]) -> Result<u16, Trouble> {
+        if !place.url.parse().is_ok_and(|uri: Uri| safe(&uri)) {
+            return Err(Trouble::Unavailable);
+        }
+        let mut request = self.agent.put(&place.url);
+        for (name, value) in &place.headers {
+            // The server decides about its storage, and about nothing else.
+            if name == "if-none-match" || name.starts_with("x-amz-") {
+                request = request.header(name, value);
+            }
+        }
+        let answer = request
+            .config()
+            .timeout_global(Some(Duration::from_secs(300)))
+            .build()
+            .send(bytes)
+            .map_err(|_| Trouble::Unavailable)?;
+        match answer.status().as_u16() {
+            200..=299 => Ok(201),
+            // It is there already.
+            412 => Ok(200),
+            // Most likely too late. The next try gets a new address.
+            _ => Err(Trouble::Unavailable),
+        }
     }
 
     /// Asks whether the server knows this content, or sends it.
@@ -175,11 +256,16 @@ impl Uploader {
                 .build()
                 .send(bytes),
         };
-        match answer.map_err(|_| Trouble::Unavailable)?.status().as_u16() {
-            401 | 403 => Err(Trouble::KeyRefused),
-            300..=399 | 429 | 500.. => Err(Trouble::Unavailable),
-            status => Ok(status),
-        }
+        checked(answer.map_err(|_| Trouble::Unavailable)?.status().as_u16())
+    }
+}
+
+/// Sorts out the answers after which no file can be settled.
+fn checked(status: u16) -> Result<u16, Trouble> {
+    match status {
+        401 | 403 => Err(Trouble::KeyRefused),
+        300..=399 | 429 | 500.. => Err(Trouble::Unavailable),
+        status => Ok(status),
     }
 }
 
